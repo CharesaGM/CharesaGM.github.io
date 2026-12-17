@@ -27,7 +27,24 @@ OnUnitActiveSec=15min
 [Install]
 WantedBy=timers.target
 U
+chmod +x $D/songs_live.sh 2>/dev/null || true
+cat > /etc/systemd/system/wealthwave-songs.service <<'U'
+[Unit]
+Description=WealthWave FM Songs (24/7 YouTube live of the karaoke song videos)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/wealthwave-songs.env
+[Service]
+EnvironmentFile=/etc/wealthwave-songs.env
+ExecStart=/opt/wealthwave-radio/songs_live.sh
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+U
 systemctl daemon-reload
 systemctl enable --now wealthwave-radio-update.timer
+systemctl enable wealthwave-songs >/dev/null 2>&1
 systemctl restart wealthwave-radio
+[ -f /etc/wealthwave-songs.env ] && systemctl restart wealthwave-songs
 echo "WealthWave Radio updated to version $(cat $D/VERSION)"

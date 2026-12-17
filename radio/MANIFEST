@@ -9,4 +9,5 @@ sounds/birds.ogg
 sounds/rain.ogg
 sounds/stream.ogg
 update.sh
+songs_live.sh
 install.sh
