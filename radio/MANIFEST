@@ -10,4 +10,6 @@ sounds/rain.ogg
 sounds/stream.ogg
 update.sh
 songs_live.sh
+fonts/sans.ttf
+fonts/serif_italic.ttf
 install.sh

@@ -37,20 +37,24 @@ FONT_SANS = os.path.join(HERE, "fonts", "sans.ttf")
 # start hour, title, carrier Hz, beat Hz, noise colour, noise level, code, code meaning,
 # background, binaural (headphones), nature sounds {name: level}
 BLOCKS = [
-    (6, "Morning: Wake & Align", 220.0, 10.0, "pink", 0.022, "520 741 8", "unexpected money",
+    (6, "Morning: Wake & Align", 417.0, 10.0, "pink", 0.022, "520 741 8", "unexpected money",
      "morning", False, {"birds": 0.55}),
-    (9, "Deep Focus", 240.0, 14.0, "pink", 0.028, "318 798", "abundance",
+    (9, "Deep Focus", 432.0, 14.0, "pink", 0.028, "318 798", "abundance",
      "focus", False, {"rain": 0.22}),
     (13, "Flow State on 528 Hz", 528.0, 10.0, "pink", 0.022, "318 798", "abundance",
      "flow", False, {"stream": 0.45}),
-    (18, "NeuroFusion: The Bridge", 200.0, 6.0, "pink", 0.03, "888 412 1289018", "love",
+    (18, "NeuroFusion: The Bridge", 639.0, 6.0, "pink", 0.03, "888 412 1289018", "love",
      "neuro", True, {"rain": 0.18}),
-    (21, "Wind Down & Manifest", 180.0, 4.5, "brown", 0.04, "888 412 1289018", "love",
+    (21, "Wind Down & Manifest", 396.0, 4.5, "brown", 0.04, "888 412 1289018", "love",
      "winddown", False, {"rain": 0.45}),
-    (23, "Dream Sleep Cycle", 150.0, 2.5, "brown", 0.05, "520 741 8", "unexpected money",
+    (23, "Dream Sleep Cycle", 174.0, 2.5, "brown", 0.05, "520 741 8", "unexpected money",
      "sleep", False, {"rain": 0.5}),
 ]
 WAVE_FOR = lambda b: "Delta" if b < 4 else "Theta" if b < 8 else "Alpha" if b < 13 else "Beta"
+
+
+SESSION = os.environ.get("SESSION") == "1"     # making a fixed-length video of one block, not the live
+SIM = {"t": 0.0}                                # seconds of audio made so far (session mode clock)
 
 
 def now_london():
@@ -58,7 +62,9 @@ def now_london():
     n = datetime.now(TZ)
     if fake:
         h, m = map(int, fake.split(":"))
-        n = n.replace(hour=h, minute=m)
+        n = n.replace(hour=h, minute=m, second=0, microsecond=0)
+        if SESSION:
+            n += timedelta(seconds=SIM["t"])
     return n
 
 
@@ -244,11 +250,11 @@ class Picture(threading.Thread):
 def update_text(now, b, nxt, carrier, beat, stage):
     write("title.txt", b[1])
     wave = WAVE_FOR(beat)
-    nature = " and ".join(k if k != "rain" else "soft rain" for k, v in b[10].items() if v > 0)
+    nature = " and ".join({"rain": "soft rain", "birds": "birdsong"}.get(k, k) for k, v in b[10].items() if v > 0)
     if stage:
-        line = f"{stage}  |  {wave} {beat:.1f} Hz"
+        line = f"{stage}  |  {wave} {beat:.1f} Hz on {carrier:.0f} Hz"
     else:
-        line = f"{wave} {beat:.0f} Hz" + (f" on {carrier:.0f} Hz" if carrier >= 400 else "")
+        line = f"{wave} {round(beat * 2) / 2:g} Hz on {carrier:.0f} Hz"
     line += "  |  binaural" if b[9] else "  |  speakers are fine"
     if nature:
         line += f"  |  {nature}"
@@ -257,14 +263,19 @@ def update_text(now, b, nxt, carrier, beat, stage):
           if b[9] else " ")
     when = "TONIGHT'S CODE" if now.hour >= 18 or now.hour < 6 else "TODAY'S CODE"
     write("code.txt", f"{when}   {b[6]}   |   {b[7]}")
-    write("next.txt", f"Next: {nxt[1]} at {nxt[0]}:00")
-    write("clock.txt", now.strftime("%H:%M"))
+    if SESSION:
+        write("next.txt", os.environ.get("SESSION_FOOTER", "Loop it as long as you like"))
+        write("clock.txt", " ")
+        write("code.txt", f"THE CODE   {b[6]}   |   {b[7]}")
+    else:
+        write("next.txt", f"Next: {nxt[1]} at {nxt[0]}:00")
+        write("clock.txt", now.strftime("%H:%M"))
 
 
 SH = "shadowcolor=black@0.8:shadowx=2:shadowy=2"
 FILTER = (
     "[0:v]fps=24,format=yuv420p,"
-    "drawtext=fontfile={sans}:text='WEALTHWAVE FM RADIO   |   LIVE 24/7':fontcolor=0xE6C88A:fontsize=22:x=60:y=50:" + SH + ","
+    "drawtext=fontfile={sans}:text='{header}':fontcolor=0xE6C88A:fontsize=22:x=60:y=50:" + SH + ","
     "drawtext=fontfile={sans}:textfile={t}/clock.txt:reload=1:fontcolor=0xF3EBDD@0.85:fontsize=24:x=w-tw-60:y=48:" + SH + ","
     "drawtext=fontfile={serif}:textfile={t}/title.txt:reload=1:fontcolor=0xF7F0E3:fontsize=76:x=(w-tw)/2:y=230:shadowcolor=black@0.55:shadowx=2:shadowy=2,"
     "drawtext=fontfile={sans}:textfile={t}/stage.txt:reload=1:fontcolor=0xE6C88A:fontsize=26:x=(w-tw)/2:y=335:" + SH + ","
@@ -279,15 +290,18 @@ def ffmpeg_cmd(fifo):
     key = os.environ.get("STREAM_KEY", "").strip()
     dest = (["-t", os.environ.get("SECONDS", "30"), out] if out else
             ["-f", "flv", f"rtmp://a.rtmp.youtube.com/live2/{key}"])
-    return ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
-            "-re", "-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+    pace = [] if SESSION else ["-re"]
+    enc = (["-preset", "medium", "-crf", "26"] if SESSION else ["-preset", "superfast", "-b:v", "2500k"])
+    return ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y"] + pace + [
+            "-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
             "-framerate", str(VFPS), "-i", fifo,
             "-thread_queue_size", "1024", "-f", "s16le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
-            "-filter_complex", FILTER.format(sans=FONT_SANS, serif=FONT_SERIF, t=TEXT),
+            "-filter_complex", FILTER.format(sans=FONT_SANS, serif=FONT_SERIF, t=TEXT,
+                                             header=os.environ.get("HEADER", "WEALTHWAVE FM RADIO   |   LIVE 24/7")),
             "-map", "[v]", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "superfast", "-tune", "stillimage", "-r", "24", "-g", "48",
-            "-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "5000k",
-            "-c:a", "aac", "-b:a", "256k", "-ar", str(SR), "-ac", "2"] + dest
+            "-c:v", "libx264"] + enc + ["-tune", "stillimage", "-r", "24", "-g", "240" if SESSION else "48",
+            "-maxrate", "2500k", "-bufsize", "5000k",
+            "-c:a", "aac", "-b:a", "192k" if SESSION else "256k", "-ar", str(SR), "-ac", "2"] + (["-movflags", "+faststart"] if SESSION else []) + dest
 
 
 def main():
@@ -308,17 +322,27 @@ def main():
     pic.start()
     signal.signal(signal.SIGTERM, lambda *_: (proc.terminate(), sys.exit(0)))
     last_text = 0
-    end = time.time() + float(os.environ.get("SECONDS", "0")) + 2 if os.environ.get("OUT") else None
+    total = float(os.environ.get("SECONDS", "0"))
+    end = time.time() + total + 2 if os.environ.get("OUT") and not SESSION else None
+    clock = (lambda: SIM["t"]) if SESSION else time.time
+    first = b                                   # a session video stays on its block
     try:
         while proc.poll() is None:
             now = now_london()
             b, nxt, carrier, beat, stage = targets(now)
+            if SESSION and b is not first:
+                b, carrier, beat = first, first[2], (beat if first[1].startswith("Dream") else first[3])
             pic.want = b[8]
-            proc.stdin.write(synth.chunk(b, carrier, beat))
-            if time.time() - last_text > 5:
+            pcm = synth.chunk(b, carrier, beat)
+            SIM["t"] += CHUNK / SR
+            if SESSION and SIM["t"] > total - 8:          # gentle fade at the very end, so it loops softly
+                a = np.frombuffer(pcm, dtype="<i2").astype(np.float32) * max(0.0, (total - SIM["t"]) / 8)
+                pcm = a.astype("<i2").tobytes()
+            proc.stdin.write(pcm)
+            if clock() - last_text > 5:
                 update_text(now, b, nxt, synth.c, synth.b, stage)
-                last_text = time.time()
-            if end and time.time() > end:
+                last_text = clock()
+            if (end and time.time() > end) or (SESSION and SIM["t"] > total + 2):
                 break
     except BrokenPipeError:
         pass
