@@ -5,13 +5,7 @@
    "theme": "Centimillionaire",
    "setting": "Café study",
    "code": "520 741 8 / 318 798",
-   "tracks": [
-    "w01_inst1.mp3",
-    "w01_inst2.mp3",
-    "w01_inst3.mp3",
-    "w01_inst4.mp3"
-   ],
-   "scene": "w01_scene.jpg"
+   "loop": "live_w01.mp4"
   }
  ]
 }

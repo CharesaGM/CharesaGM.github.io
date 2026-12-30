@@ -14,5 +14,5 @@ fonts/sans.ttf
 fonts/serif_italic.ttf
 install.sh
 vintage/index.json
-vintage/w01_scene.jpg
 vintage_live.sh
+vintage/live_w01.mp4
