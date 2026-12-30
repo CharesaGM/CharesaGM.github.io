@@ -12,8 +12,10 @@ Schedule (UK time) in BLOCKS. Sleep (11pm-6am) follows ~90-minute sleep cycles.
 Run by systemd. Settings in /etc/wealthwave-radio.env:  STREAM_KEY=xxxx-xxxx-xxxx-xxxx-xxxx
 Test without streaming:  OUT=/tmp/test.mp4 SECONDS=30 python3 radio.py   (FAKE_TIME=19:05 to test a block)
 """
+import json
 import math
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -133,17 +135,81 @@ def load_sounds():
     return out
 
 
+VINTAGE = os.path.join(HERE, "vintage")
+
+
+def load_vintage():
+    """Instrumental vintage songs and scenes made by the weekly agent (vintage/index.json)."""
+    try:
+        idx = json.load(open(os.path.join(VINTAGE, "index.json")))
+    except Exception:
+        return []
+    weeks = []
+    for w in idx.get("weeks", []):
+        files = [os.path.join(VINTAGE, f) for f in w.get("tracks", []) if os.path.exists(os.path.join(VINTAGE, f))]
+        if files:
+            w["paths"] = files
+            weeks.append(w)
+    return weeks
+
+
+def vintage_for(b, weeks):
+    """Day blocks get cafe/library weeks, night blocks get sleep weeks; fall back to everything."""
+    night = b[0] >= 21 or b[0] < 6
+    pick = [w for w in weeks if ("sleep" in w.get("setting", "").lower()) == night]
+    return pick or weeks
+
+
 def load_backgrounds():
     out = {}
+    weeks = load_vintage()
     for b in BLOCKS:
         p = os.path.join(HERE, "bg", b[8] + ".jpg")
+        pool = [w for w in vintage_for(b, weeks) if w.get("scene") and os.path.exists(os.path.join(VINTAGE, w["scene"]))]
+        if pool:
+            p = os.path.join(VINTAGE, pool[-1]["scene"])
         raw = decode(p, ["-vf", f"scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24"])
         out[b[8]] = np.frombuffer(raw, dtype=np.uint8).reshape(H, W, 3)
     return out
 
 
+class Music:
+    """Streams the block's instrumental songs one after another, shuffled, never loading a whole file."""
+    def __init__(self, weeks):
+        self.weeks, self.proc, self.block, self.queue, self.now = weeks, None, None, [], None
+        self.gain = 0.0
+
+    def _next(self, b):
+        if not self.queue:
+            self.queue = [p for w in vintage_for(b, self.weeks) for p in w["paths"]]
+            random.shuffle(self.queue)
+            if self.queue and self.queue[0] == self.now and len(self.queue) > 1:
+                self.queue.append(self.queue.pop(0))
+        self.now = self.queue.pop(0)
+        if self.proc:
+            self.proc.kill()
+        self.proc = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", self.now, "-f", "s16le", "-ar", str(SR),
+                                      "-ac", "2", "-"], stdout=subprocess.PIPE)
+
+    def chunk(self, b, n):
+        if not self.weeks:
+            return np.zeros((n, 2))
+        if b is not self.block:
+            self.block, self.queue = b, []
+            if self.proc is None:
+                self._next(b)
+        raw = self.proc.stdout.read(n * 4)
+        if len(raw) < n * 4:
+            self._next(b)
+            raw += self.proc.stdout.read(n * 4 - len(raw))
+            raw = raw.ljust(n * 4, b"\0")
+        self.gain = min(1.0, self.gain + 0.1 / 6)       # fade the music in at start
+        return np.frombuffer(raw, dtype="<i2").reshape(-1, 2).astype(np.float64) / 32768.0 * self.gain
+
+
 class Synth:
-    def __init__(self, b, carrier, beat, sounds):
+    def __init__(self, b, carrier, beat, sounds, music=None):
+        self.music = music
         self.c, self.b = carrier, beat
         self.level = b[5]
         self.noise_mix = 1.0 if b[4] == "brown" else 0.0
@@ -205,12 +271,16 @@ class Synth:
         sl, sr = np.sin(phl), np.sin(phr)
         both = 0.5 * (sl + sr)                          # speaker-friendly: the beat is in the air, not the head
         nat = self._nature(n)
+        mus = self.music.chunk(b, n) if self.music else np.zeros((n, 2))
+        has_music = bool(self.music and self.music.weeks)
+        tone_lvl = 0.09 if has_music else 0.2
         out = []
         for ch, tone in ((0, sl), (1, sr)):
             pink, brown = self._noise(ch, n)
             noise_sig = (1 - self.noise_mix) * pink + self.noise_mix * brown
             t = bn * tone + (1 - bn) * both
-            out.append(0.2 * t + 0.06 * drone + lvl * noise_sig + nat[:, ch])
+            out.append(tone_lvl * t + (0.03 if has_music else 0.06) * drone + lvl * noise_sig * (0.6 if has_music else 1)
+                       + nat[:, ch] * (0.7 if has_music else 1) + 0.75 * mus[:, ch])
         st = np.stack(out, axis=1)
         if self.fade < 1:
             f = np.clip(self.fade + np.arange(n) / (SR * 5), 0, 1)[:, None]
@@ -247,10 +317,16 @@ class Picture(threading.Thread):
             pass
 
 
+VTITLE = {6: "Morning Café: Wake & Align", 9: "Café Study: Deep Focus", 13: "Afternoon Café on 528 Hz",
+          18: "NeuroFusion After Dark", 21: "Fireside Wind Down", 23: "Vintage Dream Sleep"}
+
+
 def update_text(now, b, nxt, carrier, beat, stage):
-    write("title.txt", b[1])
+    write("title.txt", VTITLE.get(b[0], b[1]) if VMODE["on"] else b[1])
     wave = WAVE_FOR(beat)
     nature = " and ".join({"rain": "soft rain", "birds": "birdsong"}.get(k, k) for k, v in b[10].items() if v > 0)
+    if VMODE["on"]:
+        stage = ("vintage café music" + (f"  |  {stage}" if stage else "")) if not stage.startswith("vintage") else stage
     if stage:
         line = f"{stage}  |  {wave} {beat:.1f} Hz on {carrier:.0f} Hz"
     else:
@@ -268,10 +344,11 @@ def update_text(now, b, nxt, carrier, beat, stage):
         write("clock.txt", " ")
         write("code.txt", f"THE CODE   {b[6]}   |   {b[7]}")
     else:
-        write("next.txt", f"Next: {nxt[1]} at {nxt[0]}:00")
+        write("next.txt", f"Next: {VTITLE.get(nxt[0], nxt[1]) if VMODE['on'] else nxt[1]} at {nxt[0]}:00")
         write("clock.txt", now.strftime("%H:%M"))
 
 
+VMODE = {"on": False}
 SH = "shadowcolor=black@0.8:shadowx=2:shadowy=2"
 FILTER = (
     "[0:v]fps=24,format=yuv420p,"
@@ -282,6 +359,19 @@ FILTER = (
     "drawtext=fontfile={sans}:textfile={t}/ears.txt:reload=1:fontcolor=0xF3EBDD:fontsize=24:x=(w-tw)/2:y=395:" + SH + ","
     "drawtext=fontfile={sans}:textfile={t}/code.txt:reload=1:fontcolor=0xE6C88A:fontsize=30:x=(w-tw)/2:y=470:" + SH + ","
     "drawtext=fontfile={sans}:textfile={t}/next.txt:reload=1:fontcolor=0xF3EBDD@0.85:fontsize=22:x=(w-tw)/2:y=640:" + SH + "[v]"
+)
+
+
+VFILTER = (
+    "[0:v]fps=24,format=yuv420p,"
+    "drawbox=x=0:y=ih-250:w=iw:h=250:color=black@0.4:t=fill,"
+    "drawtext=fontfile={sans}:text='{header}':fontcolor=0xE6C88A:fontsize=22:x=60:y=40:" + SH + ","
+    "drawtext=fontfile={sans}:textfile={t}/clock.txt:reload=1:fontcolor=0xF3EBDD@0.85:fontsize=24:x=w-tw-60:y=38:" + SH + ","
+    "drawtext=fontfile={serif}:textfile={t}/title.txt:reload=1:fontcolor=0xF7F0E3:fontsize=50:x=(w-tw)/2:y=h-235:" + SH + ","
+    "drawtext=fontfile={sans}:textfile={t}/stage.txt:reload=1:fontcolor=0xE6C88A:fontsize=23:x=(w-tw)/2:y=h-170:" + SH + ","
+    "drawtext=fontfile={sans}:textfile={t}/ears.txt:reload=1:fontcolor=0xF3EBDD:fontsize=21:x=(w-tw)/2:y=h-135:" + SH + ","
+    "drawtext=fontfile={sans}:textfile={t}/code.txt:reload=1:fontcolor=0xE6C88A:fontsize=27:x=(w-tw)/2:y=h-98:" + SH + ","
+    "drawtext=fontfile={sans}:textfile={t}/next.txt:reload=1:fontcolor=0xF3EBDD@0.85:fontsize=20:x=(w-tw)/2:y=h-50:" + SH + "[v]"
 )
 
 
@@ -296,8 +386,9 @@ def ffmpeg_cmd(fifo):
             "-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
             "-framerate", str(VFPS), "-i", fifo,
             "-thread_queue_size", "1024", "-f", "s16le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
-            "-filter_complex", FILTER.format(sans=FONT_SANS, serif=FONT_SERIF, t=TEXT,
-                                             header=os.environ.get("HEADER", "WEALTHWAVE FM RADIO   |   LIVE 24/7")),
+            "-filter_complex", (VFILTER if VMODE["on"] else FILTER).format(sans=FONT_SANS, serif=FONT_SERIF, t=TEXT,
+                                             header=os.environ.get("HEADER", "WEALTHWAVE FM  |  VINTAGE MANIFESTATION RADIO 24/7"
+                                                                   if VMODE["on"] else "WEALTHWAVE FM RADIO   |   LIVE 24/7")),
             "-map", "[v]", "-map", "1:a",
             "-c:v", "libx264"] + enc + ["-tune", "stillimage", "-r", "24", "-g", "240" if SESSION else "48",
             "-maxrate", "2500k", "-bufsize", "5000k",
@@ -313,10 +404,13 @@ def main():
         os.remove(fifo)
     os.mkfifo(fifo)
     sounds, bgs = load_sounds(), load_backgrounds()
+    weeks = [] if SESSION else load_vintage()
+    VMODE["on"] = bool(weeks)
+    music = Music(weeks)
     now = now_london()
     b, nxt, carrier, beat, stage = targets(now)
     update_text(now, b, nxt, carrier, beat, stage)
-    synth = Synth(b, carrier, beat, sounds)
+    synth = Synth(b, carrier, beat, sounds, music)
     proc = subprocess.Popen(ffmpeg_cmd(fifo), stdin=subprocess.PIPE)
     pic = Picture(fifo, bgs, b[8])
     pic.start()
