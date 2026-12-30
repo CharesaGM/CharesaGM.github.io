@@ -42,9 +42,26 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 U
+chmod +x $D/vintage_live.sh 2>/dev/null || true
+cat > /etc/systemd/system/wealthwave-vintage.service <<'U'
+[Unit]
+Description=WealthWave FM Vintage Cafe Radio (24/7 YouTube live of the weekly cafe loop videos)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/wealthwave-vintage.env
+[Service]
+EnvironmentFile=/etc/wealthwave-vintage.env
+ExecStart=/opt/wealthwave-radio/vintage_live.sh
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+U
 systemctl daemon-reload
 systemctl enable --now wealthwave-radio-update.timer
 systemctl enable wealthwave-songs >/dev/null 2>&1
+systemctl enable wealthwave-vintage >/dev/null 2>&1
 systemctl restart wealthwave-radio
 [ -f /etc/wealthwave-songs.env ] && systemctl restart wealthwave-songs
+[ -f /etc/wealthwave-vintage.env ] && systemctl restart wealthwave-vintage
 echo "WealthWave Radio updated to version $(cat $D/VERSION)"

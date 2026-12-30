@@ -404,7 +404,7 @@ def main():
         os.remove(fifo)
     os.mkfifo(fifo)
     sounds, bgs = load_sounds(), load_backgrounds()
-    weeks = [] if SESSION else load_vintage()
+    weeks = load_vintage() if os.environ.get("VINTAGE") == "1" and not SESSION else []   # forest live stays forest
     VMODE["on"] = bool(weeks)
     music = Music(weeks)
     now = now_london()
