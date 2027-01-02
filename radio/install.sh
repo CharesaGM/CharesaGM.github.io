@@ -60,8 +60,7 @@ U
 systemctl daemon-reload
 systemctl enable --now wealthwave-radio-update.timer
 systemctl enable wealthwave-songs >/dev/null 2>&1
-systemctl enable wealthwave-vintage >/dev/null 2>&1
+systemctl disable --now wealthwave-vintage >/dev/null 2>&1 || true   # Vintage Café live switched off (Jan 2027)
 systemctl restart wealthwave-radio
 [ -f /etc/wealthwave-songs.env ] && systemctl restart wealthwave-songs
-[ -f /etc/wealthwave-vintage.env ] && systemctl restart wealthwave-vintage
 echo "WealthWave Radio updated to version $(cat $D/VERSION)"
